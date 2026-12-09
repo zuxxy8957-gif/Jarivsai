@@ -27,7 +27,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val history = JSONArray()
     private val prefs by lazy { getSharedPreferences("p", MODE_PRIVATE) }
 
-    private val model = "claude-haiku-5-5"
+    private val model = "gemini-flash-latest"
 
     private val system =
         "You are a friendly voice assistant for an Indian university student (5th semester; Maths, Physics, Chemistry). " +
@@ -45,7 +45,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(16), dp(40), dp(16), dp(16))
         }
         keyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val keyInput = EditText(this).apply { hint = "Anthropic API key (sk-ant-...)"; setSingleLine() }
+        val keyInput = EditText(this).apply { hint = "Gemini API key (AIza...)"; setSingleLine() }
         val keySave = Button(this).apply { text = "Key save karo" }
         keySave.setOnClickListener {
             val k = keyInput.text.toString().trim()
@@ -150,21 +150,32 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun callApi(): Pair<String, String> {
+        val contents = JSONArray()
+        for (i in 0 until history.length()) {
+            val h = history.getJSONObject(i)
+            val r = if (h.getString("role") == "user") "user" else "model"
+            contents.put(JSONObject().put("role", r).put("parts",
+                JSONArray().put(JSONObject().put("text", h.getString("content")))))
+        }
         val body = JSONObject()
-            .put("model", model).put("max_tokens", 500)
-            .put("system", system).put("messages", history)
-        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+            .put("system_instruction", JSONObject().put("parts",
+                JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", contents)
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent")
+            .openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.setRequestProperty("content-type", "application/json")
-        c.setRequestProperty("x-api-key", prefs.getString("key", ""))
-        c.setRequestProperty("anthropic-version", "2023-06-01")
+        c.setRequestProperty("x-goog-api-key", prefs.getString("key", ""))
         c.doOutput = true
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         val code = c.responseCode
         val txt = (if (code < 400) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (code == 401) throw Exception("API key galat hai.")
+        if (code == 400 || code == 403) throw Exception("Key galat hai ya access nahi mila ($code).")
+        if (code == 429) throw Exception("Free limit khatam ya free tier band hai (429). Thodi der baad try karo.")
         if (code >= 400) throw Exception("API error $code")
-        var t = JSONObject(txt).getJSONArray("content").getJSONObject(0).getString("text").trim()
+        var t = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text").trim()
         t = t.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         return try {
             val j = JSONObject(t)
